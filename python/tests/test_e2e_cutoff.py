@@ -37,6 +37,17 @@ def _free_port() -> int:
         return int(sock.getsockname()[1])
 
 
+def _stop_server(proc: subprocess.Popen[str]) -> str:
+    if proc.poll() is None:
+        proc.terminate()
+    try:
+        output, _ = proc.communicate(timeout=5.0)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        output, _ = proc.communicate()
+    return output or ""
+
+
 @pytest.fixture(scope="session")
 def cutoff_server_url() -> Iterator[str]:
     server_path = _resolve_server_path()
@@ -58,7 +69,7 @@ def cutoff_server_url() -> Iterator[str]:
         last_error: Exception | None = None
         while time.monotonic() < deadline:
             if proc.poll() is not None:
-                output = proc.stdout.read() if proc.stdout else ""
+                output = _stop_server(proc)
                 raise RuntimeError(f"cutoff server exited early ({proc.returncode}): {output}")
             try:
                 with opener.open(f"{base_url}/complete/v1/models", timeout=1.0) as resp:
@@ -69,15 +80,15 @@ def cutoff_server_url() -> Iterator[str]:
                 last_error = exc
             time.sleep(0.05)
         else:
-            raise TimeoutError(f"cutoff server on {base_url} did not become ready") from last_error
+            output = _stop_server(proc)
+            raise TimeoutError(
+                f"cutoff server on {base_url} did not become ready. "
+                f"Server output: {output or '<empty>'}"
+            ) from last_error
         yield base_url
     finally:
-        proc.terminate()
-        try:
-            proc.wait(timeout=5.0)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait(timeout=5.0)
+        if proc.poll() is None:
+            _stop_server(proc)
 
 
 @pytest.fixture(autouse=True)
